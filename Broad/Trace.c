@@ -66,7 +66,7 @@ float g_slow_speed    = SLOW_SPEED_MM_S_DEF; /* 串口 "k300" 可改 */
  * ------------------------------------------------------------------------- */
 
 /* 正常循迹的基础车速 mm/s */
-#define BASE_MM_S_DEF       420.0f
+#define BASE_MM_S_DEF       460.0f
 
 /* 比例增益：每 1 个误差单位给多少 mm/s 的差速。误差范围 ±7 */
 #define KP_TRACE_DEF        30.0f
@@ -76,12 +76,41 @@ float g_slow_speed    = SLOW_SPEED_MM_S_DEF; /* 串口 "k300" 可改 */
  *   周期 20ms → 10ms 时等效阻尼砍半，所以 KD 要翻倍（15 → 30）补回来。 */
 #define KD_TRACE_DEF        15.0f
 
-/* 丢线时的找线差速 mm/s */
+/* 丢线时的找线差速 mm/s（只有 g_corner_ratio <= 0 时才用这个绝对值） */
 #define SEARCH_STEER_MM_S_DEF  340.0f
 
-/* 车轮速度限幅：内侧轮别停死（停死等于原地转，容易拖出赛道） */
-#define SPEED_MIN_MM_S      60.0f
-#define SPEED_MAX_MM_S     900.0f
+/* ---------------- 转弯差速：按比例给，别再用绝对值 ----------------
+ *
+ * 差速转向的几何关系（L = 左右轮距，本车实测 L = 120mm）：
+ *      ω = (v_r - v_l) / L = 2·steer / L      ← 转弯角速度，只由差速决定
+ *      R = v / ω = L · base / (2 · steer)     ← 转弯半径，和 base 成正比
+ *
+ * 所以差速写死 340 的时候，速度一涨半径就跟着涨（L=120）：
+ *      base 300 → R 53mm      base 420 → R 74mm
+ *      base 550 → R 97mm      base 700 → R 124mm
+ * 而 8 路阵列横向只有 ±35mm 视野。R 一旦超过它，出弯那一刻线根本不在
+ * 阵列里，只能靠"满舵找线"兜回来 —— 这就是"不得不降速才转得过去"的真正原因。
+ *
+ * 改成比例之后 R 与速度无关，只剩 R = L/(2·ratio)，提速不用再拿降速换半径：
+ *      0.65 → R 92mm   （b500 冲过头时先试这档，稳字优先）
+ *      0.70 → R 86mm   （b420 实测手感最好的一档）
+ *      0.81 → R 74mm   （= 原来 b420/s340 的手感）
+ *      1.00 → R 60mm
+ *      1.15 → R 52mm，内轮会短暂反转（掰头最快，但最费胎、最费电）
+ * 串口 "r0.9" 实时可改；"r0" 退回绝对值（用 s340）。
+ *
+ * ★ 当前默认 0.90（b500 下"车身过了才转"的试验值）：ratio 越大差速越大、
+ *   开始转得越早越快、R 越小；越小则转弯越平、起手越晚。 */
+#define CORNER_RATIO_DEF    0.65f
+float g_corner_ratio = CORNER_RATIO_DEF;
+
+/* 车轮速度下限：原来是硬编码的 60，等于禁止内轮停转/反转，转弯半径被卡死。
+ * 现在默认 0（内轮可以停到 0）；填负数 = 允许短暂反转，半径更小。
+ * 注意：ratio <= 1 时内轮 = base·(1-ratio) >= 0，这个下限其实用不上；
+ * 只有想用 ratio > 1 掰头时才需要把它设成负值。
+ * 串口 "u0" / "u-60" 可改。 */
+float g_wheel_min_mm_s = 0.0f;
+#define SPEED_MAX_MM_S     1000.0f
 
 /* 判为"宽黑线"（十字/圆环/终点）所需的最少探头数，8 路里 5 路以上算宽 */
 #define WIDE_COUNT          6u
@@ -95,7 +124,15 @@ float g_search_steer    = SEARCH_STEER_MM_S_DEF;
 #define BASE_MM_S           (g_base_mm_s)
 #define KP_TRACE            (g_kp_trace)
 #define KD_TRACE            (g_kd_trace)
-#define SEARCH_STEER_MM_S   (g_search_steer)
+
+/* 找线差速：按"名义基础速度"给比例，故意**不**跟着 cap_slow 缩小。
+ *
+ * 慢速段（base 300）本来就是"拿小半径换稳定"：旧代码差速固定 340，
+ * 速度降到 300 时 R 只有 53mm，所以最后两个弯能过。如果这里改成按
+ * cap_slow 之后的速度算比例，慢速段差速会掉到 243、R 反而涨到 74mm ——
+ * 正好把慢速段的收益吃掉了。所以比例只跟 g_base_mm_s 走。 */
+#define SEARCH_STEER_MM_S \
+    ((g_corner_ratio > 0.01f) ? (g_base_mm_s * g_corner_ratio) : g_search_steer)
 
 /* ============================ 起终点黑线 ============================ */
 
@@ -137,6 +174,13 @@ float g_island_turn_deg   = ISLAND_TURN_DEG_DEF;
 #define TRACE_LPF_ALPHA_DEF 0.6f
 float g_lpf_alpha = TRACE_LPF_ALPHA_DEF;
 
+/* 角速度阻尼：(mm/s) / (°/s)。
+ *     steer += KDR × 角速度
+ * 陀螺仪的信号没有量化、也不经过误差低通，比 KD×(e−e_last) 干净得多，
+ * 是压住"出弯反向摆动"最有效的一项。0 = 关闭（默认，与改动前完全一致）。
+ * 串口 "i0.6" 可改；符号已经按"steer>0 → 左轮快 → 右转 → yaw 减小"核过。 */
+float g_kd_rate_trace = 0.0f;
+
 /* 出环岛强制转向后，速度从 ISLAND_TURN_SPEED 平滑升回 BASE 用多少拍。
  * 防止"一恢复 400 就冲出去"。12 拍 = 240ms。0 = 不缓升。 */
 #define SOFT_START_TICKS    12u
@@ -146,12 +190,55 @@ float g_lpf_alpha = TRACE_LPF_ALPHA_DEF;
  *   0 = 不渐变（直接跳回 BASE）。串口 "w250" 可改。 */
 #define ISLAND_RAMP_MM_DEF     1000.0f
 float g_island_ramp_mm = ISLAND_RAMP_MM_DEF;
+
+/* ---- 环岛二之后的速度策略：300 起升 → 580 保持到终点 ----
+ * 原来是"220(转向速度) → BASE(460)"，升满就回到 BASE。
+ * 现在改成：出强制转向后从 300 起，按 ISLAND_RAMP_MM 的距离升到 580，
+ * 升满后**锁在 580 不再回落**，后面的直道和小弯都用 580 跑，直到终点冲刺
+ * （终点冲刺是 FINISH_SPEED_MM_S=350，它会覆盖这里）。
+ * 串口 "e300" 改起始速度，"x580" 改保持速度。 */
+#define ISLAND_EXIT_SPEED_DEF   300.0f
+#define POST_ISLAND_SPEED_DEF   580.0f
+float g_island_exit_speed = ISLAND_EXIT_SPEED_DEF;
+float g_post_island_speed = POST_ISLAND_SPEED_DEF;
+
+/* ---- 分段提速拱（弯后加速段）----
+ * 第 2 个弯之后 400ms 起 → 在接下来 700mm 内：460 → 800 → 保持 → 460
+ * 第 3 个弯之后 400ms 起 → 也是 700mm，但峰速只到 700
+ *
+ * 形状（按里程，比例可调）：
+ *      前 (1-hold)/2 段：线性升 460 → 峰速
+ *      中间 hold 段    ：保持峰速匀速跑
+ *      后 (1-hold)/2 段：线性降 峰速 → 460
+ *   hold = 0.4 时：700mm 变成 210 升 / 280 保持 / 210 降
+ *
+ * ★ 两段的峰速现在**分开**了：
+ *      g_bump_peak  = 第 2 个弯之后（串口 "z800" 可改）
+ *      g_bump_peak3 = 第 3 个弯之后（改源码这一行的数字）
+ *   为什么第二段低一点：700mm 的直道里 800 已经接近采样极限，
+ *   第二段更靠近后面的弯，留一点余量更容易稳住。
+ *
+ * ★ 800mm/s 下 20ms 一拍走 16mm，已经超过线宽（10~15mm）。
+ *   如果出现"突然摆一下/偶尔丢线"，先发 z700，再考虑把控制周期改 10ms。
+ * 只在"没有环岛渐变、没进环岛二高速段"时生效，且只在低于 BASE 时才抬高。 */
+#define BUMP_DELAY_MS_DEF   400.0f
+#define BUMP_PEAK_DEF       800.0f     /* 第 2 个弯之后的峰速 */
+#define BUMP_PEAK3_DEF      700.0f     /* 第 3 个弯之后的峰速 */
+#define BUMP_LEN2_DEF       700.0f     /* 第 2 个弯之后的拱长 */
+#define BUMP_LEN3_DEF       700.0f     /* 第 3 个弯之后的拱长（实测也是 700mm） */
+#define BUMP_HOLD_DEF       0.40f      /* 中间保持峰速的比例 */
+float g_bump_delay = BUMP_DELAY_MS_DEF;
+float g_bump_peak  = BUMP_PEAK_DEF;
+float g_bump_peak3 = BUMP_PEAK3_DEF;
+float g_bump_len2  = BUMP_LEN2_DEF;
+float g_bump_len3  = BUMP_LEN3_DEF;
+float g_bump_hold  = BUMP_HOLD_DEF;
 #define ISLAND_RAMP_MM         (g_island_ramp_mm)
 
 /* ============================ 盲走（断线） ============================ */
 
 /* 盲走速度 mm/s —— 比循迹略慢，冲过断口更可控。串口 "l500" 可改 */
-#define BLIND_SPEED_MM_S_DEF   500.0f
+#define BLIND_SPEED_MM_S_DEF   700.0f
 
 /* 航向保持增益：每 1° 偏差给多少 mm/s 的差速。串口 "y7" 可改 */
 #define KP_YAW_DEF              12.0f
@@ -238,6 +325,14 @@ static float      s_last_e      = 0.0f;  /* 上一次的误差（丢线/宽黑�
 static float      s_e_lpf       = 0.0f;  /* 低通后的误差 */
 static uint8_t    s_skip_d      = 0u;    /* 1 = 这一拍不做微分 */
 static uint8_t    s_ramp_on     = 0u;    /* 1 = 正在从转向速度升回 BASE */
+static uint8_t    s_hi_on       = 0u;    /* 1 = 环岛二之后，速度锁在 g_post_island_speed */
+
+/* ---- 提速拱状态：0=无 1=等延迟 2=拱段中 3=已完成 ---- */
+static uint8_t    s_bump_id     = 0u;
+static uint8_t    s_bump_which  = 0u;    /* 记录是第 2 还是第 3 个弯触发的 */
+static uint32_t   s_bump_t0     = 0u;    /* 弯被数到的那一刻（ms） */
+static float      s_bump_d0l    = 0.0f;
+static float      s_bump_d0r    = 0.0f;
 static float      s_ramp_d0l    = 0.0f;
 static float      s_ramp_d0r    = 0.0f;
 
@@ -360,9 +455,12 @@ static void apply_steer(float base, float steer)
 {
     float l = base + steer;
     float r = base - steer;
+    /* 下限 0 = 允许内轮停转；g_wheel_min_mm_s 为负 = 允许短暂反转。
+     * 原来是 60，转弯半径被硬卡住，这是"提速后不得不降速"的第二个原因。 */
+    float lo = (g_wheel_min_mm_s < 0.0f) ? g_wheel_min_mm_s : 0.0f;
 
-    l = clamp_f(l, SPEED_MIN_MM_S, SPEED_MAX_MM_S);
-    r = clamp_f(r, SPEED_MIN_MM_S, SPEED_MAX_MM_S);
+    l = clamp_f(l, lo, SPEED_MAX_MM_S);
+    r = clamp_f(r, lo, SPEED_MAX_MM_S);
 
     s_tgt_l = (int16_t)l;
     s_tgt_r = (int16_t)r;
@@ -400,6 +498,12 @@ void Trace_Init(void)
     s_e_lpf      = 0.0f;
     s_skip_d     = 0u;
     s_ramp_on    = 0u;
+    s_hi_on      = 0u;
+    s_bump_id    = 0u;
+    s_bump_which = 0u;
+    s_bump_t0    = 0u;
+    s_bump_d0l   = 0.0f;
+    s_bump_d0r   = 0.0f;
     s_ramp_d0l   = 0.0f;
     s_ramp_d0r   = 0.0f;
     s_yaw_same   = 0.0f;
@@ -730,6 +834,14 @@ void Trace_Tick(void)
                 s_loss_ms   = now;
                 s_loss_have = 1u;
 
+                /* 第 2、3 个弯：记下时刻，g_bump_delay 毫秒后开始"提速拱" */
+                if ((s_loss_ev == 2u) || (s_loss_ev == 3u))
+                {
+                    s_bump_which = s_loss_ev;
+                    s_bump_id    = 1u;
+                    s_bump_t0    = now;
+                }
+
                 /* 第 5 个直角之后开始计里程，为盲走前减速做准备 */
                 if ((s_loss_ev == SLOW_AFTER_CORNER) && (s_slow_arm == 0u) && (s_slow_on == 0u))
                 {
@@ -865,12 +977,21 @@ void Trace_Tick(void)
     }
     s_last_e = s_e_lpf;
 
-    steer   = (KP_TRACE * s_e_lpf) + (KD_TRACE * de);
+    steer   = (KP_TRACE * s_e_lpf) + (KD_TRACE * de)
+            + (g_kd_rate_trace * Mpu_GetYawRate());
 
-    /* 环岛转向结束后的速度渐变：从 ISLAND_TURN_SPEED 线性升到 BASE，
-     * 升满需要走 ISLAND_RAMP_MM 毫米。按里程而不是时间，换速度也一致。 */
+    /* 环岛二之后的速度策略（新）：
+     *   出强制转向 → 从 g_island_exit_speed(300) 起
+     *   → 按里程 ISLAND_RAMP_MM 线性升到 g_post_island_speed(580)
+     *   → 升满后锁在 580，不再回落到 BASE，直到终点冲刺接管。
+     * 按里程而不是时间，所以换 BASE 也不会影响这段的几何。 */
     {
         float base = BASE_MM_S;
+
+        if (s_hi_on != 0u)
+        {
+            base = g_post_island_speed;             /* 已经升满：一直保持 580 */
+        }
 
         if (s_ramp_on != 0u)
         {
@@ -880,19 +1001,68 @@ void Trace_Tick(void)
 
             if (ISLAND_RAMP_MM <= 0.5f)
             {
-                s_ramp_on = 0u;                 /* 不渐变 */
+                s_ramp_on = 0u;                     /* 不渐变：直接到保持速度 */
+                s_hi_on   = 1u;
+                base      = g_post_island_speed;
             }
             else
             {
                 p = ((dl + dr) * 0.5f) / ISLAND_RAMP_MM;
                 if (p >= 1.0f)
                 {
-                    s_ramp_on = 0u;             /* 升满了 */
+                    s_ramp_on = 0u;                 /* 升满了 */
+                    s_hi_on   = 1u;                 /* 从此锁在 580 */
+                    base      = g_post_island_speed;
                 }
                 else
                 {
-                    base = ISLAND_TURN_SPEED
-                         + (BASE_MM_S - ISLAND_TURN_SPEED) * p;
+                    base = g_island_exit_speed
+                         + (g_post_island_speed - g_island_exit_speed) * p;
+                }
+            }
+        }
+
+        /* ---- 分段提速拱：第 2/3 个弯之后 400ms 起，在设定里程内 460→600→460 ---- */
+        if (s_bump_id == 1u)                    /* 等延迟 */
+        {
+            if ((HAL_GetTick() - s_bump_t0) >= (uint32_t)g_bump_delay)
+            {
+                s_bump_id  = 2u;
+                s_bump_d0l = Motor_GetDistL();  /* 从"真正开始加速"这一刻起算里程 */
+                s_bump_d0r = Motor_GetDistR();
+            }
+        }
+
+        if ((s_bump_id == 2u) && (s_ramp_on == 0u) && (s_hi_on == 0u))
+        {
+            float len = (s_bump_which == 2u) ? g_bump_len2 : g_bump_len3;
+            float dl  = fabs_f(Motor_GetDistL() - s_bump_d0l);
+            float dr  = fabs_f(Motor_GetDistR() - s_bump_d0r);
+            float d   = (dl + dr) * 0.5f;
+
+            if (d >= len)
+            {
+                s_bump_id = 3u;                 /* 拱段走完，交回 BASE */
+            }
+            else if (len > 2.0f)
+            {
+                float up = len * (1.0f - g_bump_hold) * 0.5f;   /* 升段长度 */
+                float pk = (s_bump_which == 2u) ? g_bump_peak : g_bump_peak3;
+                float k  = 1.0f;                                /* 1 = 在峰速 */
+
+                if (up < 1.0f) { up = 1.0f; }
+
+                if (d < up)              { k = d / up; }             /* 升段 */
+                else if (d > (len - up)) { k = (len - d) / up; }     /* 降段 */
+                /* 其余就是中间平台，k 保持 1 */
+
+                if (k > 1.0f) { k = 1.0f; }
+                if (k < 0.0f) { k = 0.0f; }
+
+                {
+                    float bv = BASE_MM_S + (pk - BASE_MM_S) * k;
+
+                    if (bv > base) { base = bv; }   /* 只抬高，不压低 */
                 }
             }
         }

@@ -6,7 +6,7 @@
   *  设计要点：
   *    1) 不用 printf、不用 MicroLIB、不依赖 stdio
   *    2) 不用 HAL_UART_Transmit（那是阻塞的，一行 60 字节要 5ms，
-  *       在 10ms 控制周期下会把节拍拖歪）
+  *       在 20ms 控制周期下会把节拍拖歪）
   *    3) 改成"格式化进缓冲区 + 主循环逐字节喂 TXE"，全程不阻塞
   *
   *  CPU 占用：20Hz × 60 字节 ≈ 1200 B/s，占 115200 带宽的 10%，
@@ -20,8 +20,12 @@
 #include "Motor_advance.h"
 #include "Mpu6050.h"
 
-/* 打印周期（ms），50 = 20Hz */
-#define DBG_PERIOD_MS      50
+/* 打印周期（ms），50 = 20Hz。
+ * ★ 调弯道时改成 20（50Hz）：一个 90° 弯只有 0.3s，20Hz 只采到 6 个点，
+ *   根本看不出收敛过程；50Hz 有 15 个点，过冲和摆动才看得清。
+ *   115200 下 50Hz×75 字节 ≈ 3.8kB/s，占带宽 33%，不影响控制节拍。
+ *   调完想省带宽就改回 50。 */
+#define DBG_PERIOD_MS      20
 
 /* 1 = 支持串口下发目标速度（调速度环用） */
 #define DBG_CMD_ENABLE     1
@@ -219,11 +223,18 @@ static void dbg_cmd_apply(void)
         case 'a': g_island_turn_deg   = v; break; /* 环岛转向角度 */
         case 'f': g_lpf_alpha         = v; break; /* 误差低通，1 = 关闭 */
         case 'w': g_island_ramp_mm    = v; break; /* 环岛转向后速度渐变距离 */
+        case 'e': g_island_exit_speed = v; break; /* 环岛二后渐变起点速度 */
+        case 'x': g_post_island_speed = v; break; /* 环岛二后保持速度 */
+        case 'z': g_bump_peak         = v; break; /* 提速拱峰速，默认 600 */
+        case 'h': g_bump_delay        = v; break; /* 弯后延迟 ms，默认 400 */
         case 'n': g_slow_start_mm     = v; break; /* 盲走前减速起始里程 */
         case 'k': g_slow_speed        = v; break; /* 盲走前慢速 */
         case 'q': g_loss_debounce_ms  = (uint16_t)v; break; /* 丢线消抖 ms */
         case 'o': g_corner6_gap_mm    = v; break; /* 第6→7个弯最小间距 */
         case 'v': g_kd_yaw_rate       = v; break; /* 航向速率阻尼 */
+        case 'r': g_corner_ratio      = v; break; /* 转弯差速比例（0.81/1.0/1.15…） */
+        case 'u': g_wheel_min_mm_s    = v; break; /* 内轮速度下限，0 或负值 */
+        case 'i': g_kd_rate_trace     = v; break; /* 循迹角速度阻尼 */
         case 'j': g_mpu_bias_adapt    = (v >= 0.5f) ? 1u : 0u; break; /* 零偏自动跟踪 */
 
         case 0:                                   /* 纯数字 = 手动速度 */

@@ -217,8 +217,11 @@ USART2，**115200 8N1**，配合 [SerialPlot](https://hackaday.io/project/5334-s
 | `p35` | `KP_TRACE` | 30 | 循迹比例增益 |
 | `d18` | `KD_TRACE` | 15 | 循迹微分增益 |
 | `b400` | `BASE_MM_S` | 400 | 基础车速 |
-| `s340` | `SEARCH_STEER_MM_S` | 340 | 丢线找线差速 |
+| `s340` | `SEARCH_STEER_MM_S` | 340 | 找线差速**绝对值**（只有 `r0` 时才生效） |
 | `f0.6` | `TRACE_LPF_ALPHA` | 0.6 | 误差低通（1 = 关闭） |
+| `r0.81` | `CORNER_RATIO` | 0.81 | 转弯差速比例，半径 R = 120/(2·r)：0.81→74mm、1.0→60mm |
+| `u0` | `WHEEL_MIN_MM_S` | 0 | 内轮速度下限，0 = 可停转，负 = 可短暂反转 |
+| `i0` | `KD_RATE_TRACE` | 0 | 循迹角速度阻尼（压出弯摆动） |
 | `l500` | `BLIND_SPEED_MM_S` | 500 | 盲走速度 |
 | `y12` | `KP_YAW` | 12 | 盲走航向增益 |
 | `v1` | `KD_YAW_RATE` | 0 | 航向速率阻尼 |
@@ -245,11 +248,16 @@ USART2，**115200 8N1**，配合 [SerialPlot](https://hackaday.io/project/5334-s
 
 ```c
 /* 循迹 */
-#define BASE_MM_S_DEF          400.0f   // 基础车速
+#define BASE_MM_S_DEF          420.0f   // 基础车速
 #define KP_TRACE_DEF            30.0f   // 比例增益
 #define KD_TRACE_DEF            15.0f   // 微分增益（未除以周期，等效阻尼 = KD × 周期）
-#define SEARCH_STEER_MM_S_DEF  340.0f   // 丢线找线差速
+#define SEARCH_STEER_MM_S_DEF  340.0f   // 找线差速绝对值（r0 时才用）
 #define TRACE_LPF_ALPHA_DEF      0.6f   // 误差低通，1 = 关闭
+
+/* 转弯（轮距 L = 120mm，R = L/(2·ratio)） */
+#define CORNER_RATIO_DEF        0.81f   // 0.81 → R 74mm（= 原 b420/s340）
+float g_wheel_min_mm_s =    0.0f;        // 内轮下限，负 = 允许反转
+float g_kd_rate_trace  =    0.0f;        // 循迹角速度阻尼 (mm/s)/(°/s)
 
 /* 丢线计数 */
 #define CORNER_COUNT             7u     // 第几个弯之后算盲走

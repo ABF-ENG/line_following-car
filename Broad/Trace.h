@@ -76,7 +76,10 @@ extern volatile float   g_trace_dist;    /* 累计里程 mm（诊断用） */
 extern float g_base_mm_s;       /* 循迹基础车速 mm/s */
 extern float g_kp_trace;        /* 循迹比例增益 */
 extern float g_kd_trace;        /* 循迹微分增益 */
-extern float g_search_steer;    /* 丢线找线差速 mm/s */
+extern float g_kd_rate_trace;   /* 角速度阻尼 (mm/s)/(°/s)，0 = 关 */
+extern float g_search_steer;    /* 丢线找线差速绝对值（g_corner_ratio<=0 时才用） */
+extern float g_corner_ratio;    /* 转弯差速比例 = steer/base，0.81 → R≈74mm（L=120） */
+extern float g_wheel_min_mm_s;  /* 内轮速度下限：0 = 可停转，负 = 可短暂反转 */
 extern float g_blind_speed;     /* 盲走速度 mm/s */
 extern float g_kp_yaw;          /* 盲走航向增益 mm/s per ° */
 extern float g_kd_yaw_rate;     /* 航向速率阻尼 (mm/s)/(°/s)，0 = 关闭 */
@@ -86,6 +89,16 @@ extern float g_island_turn_speed;  /* 环岛强制转向速度 mm/s */
 extern float g_island_turn_deg;    /* 环岛强制转向角度 度 */
 extern float g_lpf_alpha;          /* 误差低通系数，1.0 = 关闭 */
 extern float g_island_ramp_mm;     /* 环岛转向后速度渐变距离 mm */
+extern float g_island_exit_speed;  /* 环岛二之后渐变起点速度，默认 300 */
+extern float g_post_island_speed;  /* 环岛二之后升到并保持的速度，默认 580 */
+
+/* ---- 分段提速拱（第 2/3 个弯之后）---- */
+extern float g_bump_delay;      /* 弯后延迟 ms，默认 400 */
+extern float g_bump_peak;       /* 第 2 个弯之后的峰速，默认 800（串口 z 可改） */
+extern float g_bump_peak3;      /* 第 3 个弯之后的峰速，默认 700 */
+extern float g_bump_len2;       /* 第 2 个弯之后的拱长 mm，默认 700 */
+extern float g_bump_len3;       /* 第 3 个弯之后的拱长 mm，默认 900 */
+extern float g_bump_hold;       /* 中间保持 600 的比例，默认 0.40 */
 extern float g_slow_start_mm;      /* 第5个直角后再走多少 mm 开始减速 */
 extern float g_slow_speed;         /* 盲走前的慢速 mm/s */
 extern uint16_t g_loss_debounce_ms; /* 丢线计数消抖时间 ms */

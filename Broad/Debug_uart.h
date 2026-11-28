@@ -32,7 +32,10 @@
  *     p38      KP_TRACE           循迹比例增益
  *     d15      KD_TRACE           循迹微分增益（支持小数，如 d12.5）
  *     b400     BASE_MM_S          循迹基础车速
- *     s340     SEARCH_STEER_MM_S  丢线找线差速
+ *     s340     SEARCH_STEER_MM_S  用绝对值找线时的差速（只有 r0 时才生效）
+ *     r0.81    CORNER_RATIO       转弯差速比例 = steer/base，0.81→R74mm、1.0→R60mm
+ *     u0       WHEEL_MIN_MM_S     内轮速度下限，0=可停转，-60=可短暂反转
+ *     i0.6     KD_RATE_TRACE      循迹角速度阻尼（压出弯摆动），0=关
  *     l500     BLIND_SPEED_MM_S   盲走速度
  *     y7       KP_YAW             盲走航向增益
  *     m300     STEER_LIMIT_MM_S   航向修正差速限幅

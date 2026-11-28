@@ -127,7 +127,7 @@ int main(void)
   MX_USART2_UART_Init();
   MX_I2C1_Init();
  /* USER CODE BEGIN 2 */
-  HAL_TIM_Base_Start_IT(&htim6);   /* TIM6 = 10ms 控制节拍 */
+  HAL_TIM_Base_Start_IT(&htim6);   /* TIM6 = 20ms 控制节拍（84MHz/168/10000 = 50Hz） */
   Motor_Init();
   Gray_Init();
   MotorAdvance_Init();
