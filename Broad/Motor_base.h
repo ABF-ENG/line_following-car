@@ -31,4 +31,9 @@ uint8_t Motor_IsEStopPressed(void);   /* 1 = 按键当前按着 */
 uint8_t Motor_IsEStopLatched(void);   /* 1 = 已锁存急停（松手也不恢复） */
 void    Motor_ClearEStop(void);       /* 清除锁存（需先松手） */
 
+/* ---- 终点刹车（压线即停，短路刹车 + 锁存） ---- */
+void    Motor_BrakeLatch(void);       /* 立刻短路刹车并锁存 */
+void    Motor_ClearBrake(void);       /* 清锁存（重新发车时调） */
+uint8_t Motor_IsBrakeLatched(void);   /* 1 = 正处于终点刹车锁存 */
+
 #endif

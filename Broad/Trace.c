@@ -27,7 +27,7 @@
  * 目的：盲走前的最后两个直角和断口本身都慢一点，冲出去的风险小很多。 */
 #define SLOW_AFTER_CORNER   5u          /* 第几个直角之后开始计里程 */
 #define SLOW_START_MM_DEF   1400.0f     /* 再走多少毫米开始减速 */
-#define SLOW_SPEED_MM_S_DEF 300.0f      /* 减速后的速度 */
+#define SLOW_SPEED_MM_S_DEF 350.0f      /* 减速后的速度 */
 
 /* ==================== 丢线计数消抖 ====================
  * 一次直角弯里，线可能反复"丢了又看见"好几次，把丢线次数刷得飞快。
@@ -66,7 +66,7 @@ float g_slow_speed    = SLOW_SPEED_MM_S_DEF; /* 串口 "k300" 可改 */
  * ------------------------------------------------------------------------- */
 
 /* 正常循迹的基础车速 mm/s */
-#define BASE_MM_S_DEF       460.0f
+#define BASE_MM_S_DEF       530.0f
 
 /* 比例增益：每 1 个误差单位给多少 mm/s 的差速。误差范围 ±7 */
 #define KP_TRACE_DEF        30.0f
@@ -238,7 +238,7 @@ float g_bump_hold  = BUMP_HOLD_DEF;
 /* ============================ 盲走（断线） ============================ */
 
 /* 盲走速度 mm/s —— 比循迹略慢，冲过断口更可控。串口 "l500" 可改 */
-#define BLIND_SPEED_MM_S_DEF   700.0f
+#define BLIND_SPEED_MM_S_DEF   750.0f
 
 /* 航向保持增益：每 1° 偏差给多少 mm/s 的差速。串口 "y7" 可改 */
 #define KP_YAW_DEF              12.0f
@@ -371,6 +371,7 @@ static uint8_t    s_edge_watch  = 0u;    /* 1 = 里程够了，开始盯边灯 *
 static uint8_t    s_edge_last   = 0u;    /* 上一拍的边灯状态（做上升沿用） */
 static uint8_t    s_edge_cnt    = 0u;    /* 边灯亮过几次 */
 static uint8_t    s_ft_on       = 0u;    /* 1 = 正在强制转向 */
+static uint8_t    s_is2_in      = 0u;    /* 1 = 已经进入过环岛二（强制转向已启动） */
 static float      s_ft_target   = 0.0f;  /* 转向目标航向 */
 static uint8_t    s_ft_tick     = 0u;    /* 转向已持续几拍 */
 
@@ -534,6 +535,7 @@ void Trace_Init(void)
     s_edge_last  = 0u;
     s_edge_cnt   = 0u;
     s_ft_on      = 0u;
+    s_is2_in     = 0u;
     s_ft_target  = 0.0f;
     s_ft_tick    = 0u;
 }
@@ -542,6 +544,8 @@ void Trace_Start(void)
 {
     Trace_Init();
     s_state = TRACE_RUN;
+
+    Motor_ClearBrake();     /* 清掉上一圈终点锁存的刹车，否则这次发车不动 */
 
     /* 记下发车这一刻的航向，作为整条赛道的绝对参考。
      * 所以：发车时车必须摆正 —— 这个值错了，盲走方向就会一起错。 */
@@ -611,11 +615,25 @@ void Trace_Tick(void)
             s_black_edge = 1u;
             if (s_cross_idx < 0xFFu) { s_cross_idx++; }
 
-            if ((s_cross_idx == FINISH_CROSS_N) && (s_seen_track != 0u))
+            if (s_is2_in == 0u)
             {
-                s_finishing  = 1u;
-                s_finish_d0l = Motor_GetDistL();
-                s_finish_d0r = Motor_GetDistR();
+                /* ---- 还没进环岛二：全黑一律不参与终点判定 ----
+                 * 之前那种"数到第 4 条就停"的做法，会被赛道上别的黑块
+                 * （入口横杠、岔口涂黑、探头误读）骗掉，车在半路就刹停。
+                 * 这里把计数钳在 FINISH_CROSS_N-1，让这些全黑彻底作废：
+                 * 等真进了环岛二，再数到第 4 条才算终点。 */
+                if (s_cross_idx >= FINISH_CROSS_N)
+                {
+                    s_cross_idx = (uint8_t)(FINISH_CROSS_N - 1u);
+                }
+            }
+            else if ((s_cross_idx == FINISH_CROSS_N) && (s_seen_track != 0u))
+            {
+                /* 压到终点线：立刻刹车停住（不再往前走 FINISH_RUN_MM） */
+                Trace_Stop();
+                Motor_BrakeLatch();
+                s_state = TRACE_FINISH;
+                goto mirror;
             }
         }
     }
@@ -770,6 +788,7 @@ void Trace_Tick(void)
                     s_ft_on      = 1u;
                     s_ft_tick    = 0u;
                     s_ft_target  = norm180(Mpu_GetYaw() + (ISLAND_TURN_SIGN * ISLAND_TURN_DEG));
+                    s_is2_in     = 1u;      /* 从这一刻起，第 4 条黑线才允许判终点 */
                 }
             }
             s_edge_last = bit;

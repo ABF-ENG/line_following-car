@@ -50,6 +50,29 @@ static void estop_brake(void)
     set_pwm(TIM_CHANNEL_2, 0);
 }
 
+/* ======================= 终点刹车（锁存） =======================
+ * 和急停的区别：急停是"保护"，这个是"到站停车"。
+ * 锁存之后 Motor_SetSpeed() 一律被否决，保持短路刹车（IN1=IN2=1），
+ * 否则速度环下一拍就会把它改回滑行（IN1=IN2=0）。
+ * 重新发车时由 Trace_Start 调 Motor_ClearBrake() 清掉。 */
+static volatile uint8_t s_brake_latched = 0;
+
+void Motor_BrakeLatch(void)
+{
+    s_brake_latched = 1u;
+    estop_brake();
+}
+
+void Motor_ClearBrake(void)
+{
+    s_brake_latched = 0u;
+}
+
+uint8_t Motor_IsBrakeLatched(void)
+{
+    return s_brake_latched;
+}
+
 /* 查一次按键：按下则锁存并刹车。返回 1 表示当前处于急停状态 */
 static uint8_t estop_poll(void)
 {
@@ -87,6 +110,7 @@ void Motor_Init(void)
     s_lastL = 0;  s_lastR = 0;
     s_dL = 0;     s_dR = 0;
     s_distL = 0.0f;  s_distR = 0.0f;
+    s_brake_latched = 0u;
 }
 
 void Motor_SetSpeed(int duty_l, int duty_r)
@@ -94,6 +118,13 @@ void Motor_SetSpeed(int duty_l, int duty_r)
     /* 急停优先：锁存期间任何速度指令都不执行 */
     if (estop_poll() != 0u)
     {
+        return;
+    }
+
+    /* 终点刹车锁存：保持短路刹车，不理会速度环的输出 */
+    if (s_brake_latched != 0u)
+    {
+        estop_brake();
         return;
     }
 
