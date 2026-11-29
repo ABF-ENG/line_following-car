@@ -26,7 +26,7 @@
  * 一直保持到盲走段走完（s_blind_done 置 1）再恢复 BASE。
  * 目的：盲走前的最后两个直角和断口本身都慢一点，冲出去的风险小很多。 */
 #define SLOW_AFTER_CORNER   5u          /* 第几个直角之后开始计里程 */
-#define SLOW_START_MM_DEF   1400.0f     /* 再走多少毫米开始减速 */
+#define SLOW_START_MM_DEF   1600.0f     /* 再走多少毫米开始减速 */
 #define SLOW_SPEED_MM_S_DEF 350.0f      /* 减速后的速度 */
 
 /* ==================== 丢线计数消抖 ====================
@@ -66,15 +66,16 @@ float g_slow_speed    = SLOW_SPEED_MM_S_DEF; /* 串口 "k300" 可改 */
  * ------------------------------------------------------------------------- */
 
 /* 正常循迹的基础车速 mm/s */
-#define BASE_MM_S_DEF       530.0f
+#define BASE_MM_S_DEF       540.0f
 
 /* 比例增益：每 1 个误差单位给多少 mm/s 的差速。误差范围 ±7 */
 #define KP_TRACE_DEF        30.0f
 
 /* 微分增益：作用在"每拍误差变化量"上，抑制摆动。太大对传感器跳变敏感
  * ★ 它没有除以采样周期，等效阻尼 = KD × CTRL_PERIOD_MS。
- *   周期 20ms → 10ms 时等效阻尼砍半，所以 KD 要翻倍（15 → 30）补回来。 */
-#define KD_TRACE_DEF        15.0f
+ *   所以：周期从 20ms 减半到 10ms，等效阻尼砍半 → KD 必须翻倍（15 → 30）。
+ *   （反过来如果以后改回 20ms，KD 要减半回 15） */
+#define KD_TRACE_DEF        30.0f
 
 /* 丢线时的找线差速 mm/s（只有 g_corner_ratio <= 0 时才用这个绝对值） */
 #define SEARCH_STEER_MM_S_DEF  340.0f
@@ -144,7 +145,7 @@ float g_search_steer    = SEARCH_STEER_MM_S_DEF;
 #define ISLAND_TURN_SIGN    (-1.0f)  /* +1 = 逆时针(左转)，-1 = 顺时针(右转) */
 #define ISLAND_TURN_SPEED_DEF   220.0f   /* 转向时的轮速 mm/s。串口 "t380" 可改
                                            * ★ 转向专用；转完会平滑升回 BASE */
-#define ISLAND_TURN_TICKS   40u      /* 转向超时 40×20ms = 800ms */
+#define ISLAND_TURN_TICKS   80u      /* 转向超时 80×10ms = 800ms */
 
 /* ---- 运行时可改的环岛实体 ---- */
 float g_island_turn_speed = ISLAND_TURN_SPEED_DEF;
@@ -223,16 +224,18 @@ float g_post_island_speed = POST_ISLAND_SPEED_DEF;
  * 只在"没有环岛渐变、没进环岛二高速段"时生效，且只在低于 BASE 时才抬高。 */
 #define BUMP_DELAY_MS_DEF   400.0f
 #define BUMP_PEAK_DEF       800.0f     /* 第 2 个弯之后的峰速 */
-#define BUMP_PEAK3_DEF      700.0f     /* 第 3 个弯之后的峰速 */
+#define BUMP_PEAK3_DEF      650.0f     /* 第 3 个弯之后的峰速 */
 #define BUMP_LEN2_DEF       700.0f     /* 第 2 个弯之后的拱长 */
 #define BUMP_LEN3_DEF       700.0f     /* 第 3 个弯之后的拱长（实测也是 700mm） */
 #define BUMP_HOLD_DEF       0.40f      /* 中间保持峰速的比例 */
+#define BUMP_DELAY3_MS_DEF  600.0f     /* 第 3 个弯之后的延迟（与第 2 个弯分开设） */
 float g_bump_delay = BUMP_DELAY_MS_DEF;
 float g_bump_peak  = BUMP_PEAK_DEF;
 float g_bump_peak3 = BUMP_PEAK3_DEF;
 float g_bump_len2  = BUMP_LEN2_DEF;
 float g_bump_len3  = BUMP_LEN3_DEF;
 float g_bump_hold  = BUMP_HOLD_DEF;
+float g_bump_delay3 = BUMP_DELAY3_MS_DEF;
 #define ISLAND_RAMP_MM         (g_island_ramp_mm)
 
 /* ============================ 盲走（断线） ============================ */
@@ -282,8 +285,8 @@ float g_blind_offset    = BLIND_OFFSET_DEG_DEF;
 #define STEER_LIMIT_MM_S    (g_steer_limit)
 #define BLIND_OFFSET_DEG    (g_blind_offset)
 
-/* 重新看到线要连续几拍才退出盲走 */
-#define REACQ_TICKS         2u
+/* 重新看到线要连续几拍才退出盲走（4 拍 ≈ 40ms，和原来 20ms×2 一致） */
+#define REACQ_TICKS         4u
 
 /* ============================ 内部状态 ============================ */
 
@@ -826,19 +829,11 @@ void Trace_Tick(void)
                 pass = 0u;
             }
 
-            /* 门槛：已经数到第 6 个弯时，必须再走够 CORNER6_GAP_MM
-             * 才允许数出第 7 个弯，避免同一个弯被数两次。 */
-            if ((pass != 0u) && (s_loss_ev == 6u) && (s_gap_valid != 0u))
-            {
-                float dl = fabs_f(Motor_GetDistL() - s_gap_d0l);
-                float dr = fabs_f(Motor_GetDistR() - s_gap_d0r);
-
-                if (((dl + dr) * 0.5f) < g_corner6_gap_mm) { pass = 0u; }
-            }
-
             /* 500ms 消抖：离上次计数太近的丢线不算，防止同一个弯被数好几次。
+             * ★ 例外：数第 7 个弯时（s_loss_ev == 6）不做这个消抖 ——
+             *   第 6 → 第 7 弯之间不加任何条件（200mm 里程门也已去掉）。
              * 被过滤掉的这次，动作仍然按当前 s_loss_ev 走，不影响找线。 */
-            if (pass != 0u)
+            if ((pass != 0u) && (s_loss_ev != 6u))
             {
                 if ((s_loss_have != 0u) &&
                     ((now - s_loss_ms) < (uint32_t)g_loss_debounce_ms))
@@ -1044,7 +1039,10 @@ void Trace_Tick(void)
         /* ---- 分段提速拱：第 2/3 个弯之后 400ms 起，在设定里程内 460→600→460 ---- */
         if (s_bump_id == 1u)                    /* 等延迟 */
         {
-            if ((HAL_GetTick() - s_bump_t0) >= (uint32_t)g_bump_delay)
+            /* 第 2 个弯用 g_bump_delay，第 3 个弯用 g_bump_delay3（两者分开） */
+            float dly = (s_bump_which == 2u) ? g_bump_delay : g_bump_delay3;
+
+            if ((HAL_GetTick() - s_bump_t0) >= (uint32_t)dly)
             {
                 s_bump_id  = 2u;
                 s_bump_d0l = Motor_GetDistL();  /* 从"真正开始加速"这一刻起算里程 */
